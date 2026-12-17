@@ -10,6 +10,30 @@ This repository holds **only code**. No brochures are included. Brochures belong
 - `curl` (already on macOS)
 - Optional, for page counts: `pip3 install pypdf`
 
+## Setup by operating system
+
+First download the code: **Code → Download ZIP** on the repository page, then unzip it. Run the commands from inside the unzipped folder.
+
+**macOS**
+
+1. Install Python 3.9 or newer from python.org.
+2. Open Terminal, type `cd ` (with a space), drag the folder into the window and press Return.
+3. Use the commands below as written (`python3`).
+
+**Windows 10 or 11**
+
+1. Install Python from python.org.
+2. In the folder, right-click an empty space and choose Open in Terminal. On Windows 10, type `cmd` in the address bar instead.
+3. Optional: `py -m pip install pypdf`
+4. Use the commands below, but write `py` instead of `python3`.
+
+**Linux (Ubuntu or Debian)**
+
+1. Run `sudo apt update` then `sudo apt install python3 curl python3-pypdf`
+2. Open a terminal in the folder and use the commands below as written.
+
+Not yet tested on Windows or Linux.
+
 ## Use it
 
 ```bash
