@@ -1,13 +1,26 @@
 #!/usr/bin/env python3
 """Keep one brochure for each BMW model and generation.
 
-  python3 keep_best.py           preview only, nothing moves
-  python3 keep_best.py --move    move spares to brochures/Extras
+  python3 keep_best.py            preview only, nothing moves
+  python3 keep_best.py --move     keep the best of each group, sort the spares
+                                  into brochures/Extras/<model and generation>/
+  python3 keep_best.py --sheets   also make cover-and-inside-page pictures of each
+                                  group's candidates in brochures/_previews/ so you
+                                  can pick the best-looking one yourself
 
-"Best" means most pages, then largest file. Nothing is ever deleted.
-To force a file to stay, put its file name on a line in brochures/pinned.txt.
+How a group's brochure is chosen:
+  1. Files in another language (German, Dutch, French, Spanish) are set aside.
+  2. Exact duplicates count once. If one file is filed under two cars, it goes to
+     the car whose name appears most in its text. If a file name says 2005 but the
+     text inside is all about 2008, it is filed as 2008.
+  3. Most pages wins, then the largest file. A scan with no text is passed over
+     if a searchable file of at least a third of its length exists.
+  4. A file named in brochures/pinned.txt (one file name per line) always stays.
+
+Nothing is ever deleted, and the spares can be moved back by hand.
 """
 import argparse
+import hashlib
 import re
 import shutil
 import subprocess
@@ -46,17 +59,27 @@ GENERATIONS = {
 }
 
 # Checked first, in order: cars the year table cannot work out. (pattern, group name)
+# A group of None means "not one car: leave it alone".
 SPECIAL = [
-    (r"accessor|model range|full ?line|x ?line|lineup", None),   # not one car: leave alone
+    (r"accessor|model range|full ?line|x ?line|lineup", None),
     (r"isetta", "Isetta"),
     (r"new ?six.*coupe", "3.0 CS coupe"),
     (r"new ?six|bavaria", "New Six sedan"),
-    (r"\b(1502|1602|1802)\b|\b2002 ?(tii|ti|turbo)\b|us 2002 |us 02 ", "02 Series"),
+    (r"\bm6 ?(gt|gran)", "M6 Gran Coupe"),               # a different car to the M6 coupe
+    (r"\b2002 19\d\d|\bus 2002\b", "2002"),               # the 2002 gets its own brochure
+    (r"\b(1502|1602|1802)\b|\b2002 ?(tii|ti|turbo)\b|us 02 ", "02 Series"),
+    (r"1 ?series ?(coupe|convertible)", "1 Series E87"),    # 2012-13 coupes are still the E82/E88
     (r"alpina", None),
-    (r"[34] ?series ?gt", "3/4 Series GT"),
+    (r"3 ?series ?gt", "3 Series GT"),
+    (r"4 ?series ?(gt|gran)", "4 Series Gran Coupe"),         # filed as "4 Series GT" on some sites
     (r"5 ?series ?g(t|ran ?tur)", "5 Series GT"),
     (r"gran ?coupe", None),
 ]
+
+# Common words, used to spot brochures that are not in English.
+ENGLISH_WORDS = set("the and with for your that this are from".split())
+OTHER_WORDS = set("und der die das nicht mit für ist ein auf von het een voor niet zijn "
+                  "le la les des pour avec dans est que el los las para con por".split())
 
 
 def group_of(name):
@@ -86,55 +109,208 @@ def group_of(name):
     return f"{model} {codes[-1]}" if codes else None
 
 
-def pages(path):
-    """Page count, using poppler or pypdf if installed; 0 if neither is."""
-    if shutil.which("pdfinfo"):
-        out = subprocess.run(["pdfinfo", str(path)], capture_output=True, text=True, errors="replace").stdout
-        match = re.search(r"^Pages:\s+(\d+)", out, re.M)
-        return int(match.group(1)) if match else 0
+def folder_name(group):
+    """Name of the Extras sub-folder for a group."""
+    return "Range and other" if group is None else group.replace("/", "-")
+
+
+def look_at(path):
+    """Read a PDF: page count, whether it has text, and whether it is in English.
+
+    Uses poppler (pdfinfo, pdftotext) if installed, else pypdf, else gives up
+    politely and the file is judged by size alone.
+    """
+    pages, text = 0, ""
     try:
-        from pypdf import PdfReader
-        return len(PdfReader(path).pages)
+        if shutil.which("pdfinfo") and shutil.which("pdftotext"):
+            out = subprocess.run(["pdfinfo", str(path)], capture_output=True, text=True,
+                                 errors="replace", timeout=60).stdout
+            found = re.search(r"^Pages:\s+(\d+)", out, re.M)
+            pages = int(found.group(1)) if found else 0
+            text = subprocess.run(["pdftotext", "-l", "15", str(path), "-"], capture_output=True,
+                                  text=True, errors="replace", timeout=120).stdout
+        else:
+            from pypdf import PdfReader
+            reader = PdfReader(str(path))
+            pages = len(reader.pages)
+            text = " ".join((page.extract_text() or "") for page in reader.pages[:15])
     except Exception:
-        return 0
+        pass
+    words = re.findall(r"[a-zà-ü]+", text.lower())
+    english = sum(w in ENGLISH_WORDS for w in words)
+    other = sum(w in OTHER_WORDS for w in words)
+    years = re.findall(r"(?<!\d)((?:19[5-9]|20[0-4])\d)(?!\d)", text)
+    common = max(set(years), key=years.count) if years else None
+    return {
+        "pages": pages,
+        "text": text.lower(),
+        "has_text": len(re.sub(r"\s", "", text)) >= 100 * max(1, min(pages, 15)),
+        "foreign": other >= 30 and other > 3 * english,
+        "year": int(common) if common and years.count(common) >= 3 else None,
+    }
+
+
+def fingerprint(path):
+    """Cheap way to spot identical files: size plus the start and end of the file."""
+    size = path.stat().st_size
+    digest = hashlib.sha1(str(size).encode())
+    with open(path, "rb") as f:
+        digest.update(f.read(262144))
+        f.seek(max(0, size - 262144))
+        digest.update(f.read())
+    return digest.hexdigest()
+
+
+def contact_sheet(files, info, target):
+    """Save a picture of the cover and two inside pages of up to four files."""
+    from PIL import Image, ImageDraw
+    rows = []
+    for letter, path in zip("ABCD", files):
+        pages = info[path]["pages"] or 1
+        images = []
+        for page in sorted({1, max(1, pages // 3), max(1, 2 * pages // 3)}):
+            prefix = target.with_name(f"_tmp_{letter}_{page}")
+            subprocess.run(["pdftoppm", "-f", str(page), "-l", str(page), "-scale-to-y", "300",
+                            "-scale-to-x", "-1", "-jpeg", str(path), str(prefix)], capture_output=True)
+            for tmp in target.parent.glob(prefix.name + "*"):
+                images.append(Image.open(tmp).convert("RGB"))
+                images[-1].load()
+                tmp.unlink()
+        row = Image.new("RGB", (sum(i.width + 10 for i in images) + 40, 310), "white")
+        ImageDraw.Draw(row).text((4, 150), letter, fill="red")
+        x = 30
+        for image in images:
+            row.paste(image, (x, 5))
+            x += image.width + 10
+        rows.append(row)
+    if rows:
+        sheet = Image.new("RGB", (max(r.width for r in rows), 310 * len(rows)), "white")
+        for number, row in enumerate(rows):
+            sheet.paste(row, (0, 310 * number))
+        sheet.save(target, quality=70)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Keep one brochure per model generation.")
     parser.add_argument("--folder", type=Path, default=Path(__file__).resolve().parent / "brochures")
     parser.add_argument("--move", action="store_true", help="actually move the files")
+    parser.add_argument("--sheets", action="store_true", help="make preview pictures of each group")
     args = parser.parse_args()
     main_dir, extras = args.folder, args.folder / "Extras"
     pinned_file = main_dir / "pinned.txt"
-    pinned = set(pinned_file.read_text().split("\n")) if pinned_file.exists() else set()
+    pinned = set()
+    if pinned_file.exists():
+        pinned = {line.strip() for line in pinned_file.read_text().splitlines()
+                  if line.strip() and not line.startswith("#")}
 
-    try:
-        import pypdf  # noqa: F401
-    except ImportError:
-        if not shutil.which("pdfinfo"):
-            print("Note: no page counter found, so comparing file sizes. For page counts: pip3 install pypdf\n")
+    if not (shutil.which("pdfinfo") and shutil.which("pdftotext")):
+        try:
+            import pypdf  # noqa: F401
+        except ImportError:
+            print("Note: no PDF reader found, so files are judged by size alone and languages are not\n"
+                  "checked. For better results: pip3 install pypdf\n")
+
+    files = sorted(main_dir.glob("*.pdf")) + sorted(extras.rglob("*.pdf"))
+    print(f"Reading {len(files)} files ...", flush=True)
+    info = {path: look_at(path) for path in files}
+
+    def group_for(path):
+        name = path.stem
+        year = re.search(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)", name)
+        inside = info[path]["year"]
+        if year and inside and inside - int(year.group()) >= 2 and group_of(name):
+            fixed = group_of(name.replace(year.group(), str(inside), 1))
+            if fixed and fixed != group_of(name):
+                print(f"Note: {path.name} is really a {inside} brochure, filing it as {fixed}")
+                return fixed
+        return group_of(name)
 
     groups = {}
-    for path in sorted(main_dir.glob("*.pdf")) + sorted(extras.glob("*.pdf")):
-        group = group_of(path.stem)
-        if group:
-            groups.setdefault(group, []).append(path)
+    for path in files:
+        groups.setdefault(group_for(path), []).append(path)
 
-    moves = []
-    for group, files in sorted(groups.items()):
-        best = max(files, key=lambda f: (f.name in pinned, pages(f), f.stat().st_size))
-        print(f"{group}: keep {best.name} (of {len(files)})")
-        for f in files:
-            wanted = main_dir if f == best or f.name in pinned else extras
-            if f.parent != wanted:
-                moves.append((f, wanted / f.name))
+    # One file filed under two cars (the same brochure saved twice under different names)?
+    # Give it to the car named most often in its text and set the other copy aside.
+    by_print = {}
+    for group, members in groups.items():
+        for path in members:
+            if group:
+                by_print.setdefault(fingerprint(path), []).append((group, path))
+    twin_spares = {}
+    for entries in by_print.values():
+        if len({g for g, _ in entries}) > 1:
+            def mentions(group):
+                model = re.escape(group.rsplit(" ", 1)[0])
+                return len(re.findall(rf"(?<![a-z0-9]){model}(?![a-z0-9])", info[entries[0][1]]["text"], re.I))
+            counts = {g: mentions(g) for g, _ in entries}
+            owner = max(counts, key=counts.get)
+            if sorted(counts.values())[-1] > sorted(counts.values())[-2]:
+                for g, path in entries:
+                    if g != owner:
+                        groups[g].remove(path)
+                        twin_spares[path] = extras / folder_name(g)
 
+    keep = {}                                        # file -> where it belongs
+    set_aside = duplicates = 0
+    for group, members in sorted(groups.items(), key=lambda item: str(item[0])):
+        if group is None:                            # not one car: leave alone
+            for path in members:
+                if path.parent == extras:
+                    keep[path] = extras / folder_name(None)
+            continue
+        if not members:                              # everything here belonged to another car
+            continue
+        english = [p for p in members if not info[p]["foreign"]] or members
+        set_aside += len(members) - len(english)
+        unique = {}
+        for path in sorted(english, key=lambda p: (p.parent != main_dir, p.name)):
+            unique.setdefault(fingerprint(path), path)
+        duplicates += len(english) - len(unique)
+        candidates = list(unique.values())
+
+        def score(p):
+            return (p.name in pinned, info[p]["pages"], p.stat().st_size)
+
+        pool = candidates
+        top = max(candidates, key=score)
+        searchable = [p for p in candidates if info[p]["has_text"]]
+        if searchable and not info[top]["has_text"]:
+            text_best = max(searchable, key=score)
+            if info[text_best]["pages"] * 3 >= info[top]["pages"]:
+                pool = searchable                    # skip the image-only scan
+        pins = [p for p in candidates if p.name in pinned]
+        best = max(pins or pool, key=score)
+        print(f"{group}: keep {best.name} ({info[best]['pages']} pages, of {len(members)})")
+        for path in members:
+            keep[path] = main_dir if path == best or path.name in pinned else extras / folder_name(group)
+
+        if args.sheets:
+            previews = main_dir / "_previews"
+            previews.mkdir(exist_ok=True)
+            top_four = sorted(candidates, key=score, reverse=True)[:4]
+            if len(top_four) > 1 and shutil.which("pdftoppm"):
+                try:
+                    contact_sheet(top_four, info, previews / (folder_name(group).replace(" ", "_") + ".jpg"))
+                except ImportError:
+                    print("  (preview pictures need Pillow: pip3 install pillow)")
+                    args.sheets = False
+
+    keep.update(twin_spares)
+    moves = [(path, where / path.name) for path, where in keep.items() if path.parent != where]
     if args.move:
-        extras.mkdir(parents=True, exist_ok=True)
         for source, target in moves:
+            target.parent.mkdir(parents=True, exist_ok=True)
             if not target.exists():
                 shutil.move(str(source), str(target))
-    print(f"\n{len(groups)} groups, {len(moves)} files {'moved' if args.move else 'would move'}")
+
+    if moves:
+        print("\nMoves:" if args.move else "\nWould move:")
+        for source, target in moves[:40]:
+            print(f"  {source.name}  ->  {'' if target.parent == main_dir else target.parent.name + '/'}")
+        if len(moves) > 40:
+            print(f"  ... and {len(moves) - 40} more")
+    print(f"\n{len([g for g, m in groups.items() if g and m])} groups. {duplicates} duplicates and {set_aside} files in "
+          f"another language set aside.\n{len(moves)} files {'moved' if args.move else 'would move'}.")
 
 
 if __name__ == "__main__":
