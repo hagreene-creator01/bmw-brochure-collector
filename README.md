@@ -8,7 +8,7 @@ This repository holds **only code**. No brochures are included. Brochures belong
 
 - Python 3.9 or newer
 - `curl` (already on macOS)
-- Optional, for page counts: `pip3 install pypdf`
+- Optional, for page counts and language checks: `pip3 install pypdf`
 
 ## Setup by operating system
 
@@ -40,7 +40,8 @@ Not yet tested on Windows or Linux.
 python3 get_brochures.py --list    # see what it would download
 python3 get_brochures.py           # download into ./brochures
 python3 keep_best.py               # preview the sort
-python3 keep_best.py --move        # move spares to brochures/Extras
+python3 keep_best.py --move        # keep one per car, sort the spares into brochures/Extras
+python3 keep_best.py --sheets      # optional: pictures of each group's candidates to judge by eye
 ```
 
 A full run can be hundreds of files and several gigabytes. Stop with Control+C and run it again to carry on.
@@ -91,9 +92,18 @@ For a single file, add it to `DIRECT`:
 
 ## How "best" is chosen
 
-Most pages wins, then the largest file. It does not judge the look or read the language, so check the results. Saloons, coupés, convertibles and wagons of one generation compete together. M cars are separate. Whole-range and accessory brochures are left alone.
+`keep_best.py` puts every brochure into a group, one per model and generation (a 3 Series E90, an X5 E70, an M3 E46 and so on), then keeps one from each group:
 
-To force a file to be kept, add its exact name to `brochures/pinned.txt`. The download script will not fetch files again while they are in `brochures` or `brochures/Extras`.
+1. Brochures in another language (German, Dutch, French, Spanish) are set aside.
+2. Exact duplicates count once. A file saved under two cars goes to the car named most often in its text, and a file whose name says 2005 but whose text is all about 2008 is filed as 2008.
+3. Most pages wins, then the largest file. An image-only scan is passed over if there is a searchable file at least a third as long.
+4. A file named in `brochures/pinned.txt` (one file name per line) always stays.
+
+Saloons, coupés, convertibles and wagons of one generation compete together. Every M car has its own group, and so do the i cars, the 2002, the M6 Gran Coupé, the 4 Series Gran Coupé, the 3 Series GT and the 5 Series GT. Whole-range and accessory brochures are left alone.
+
+The spares are sorted into `brochures/Extras/<model and generation>/`, for example `Extras/3 Series E30/`. Nothing is deleted, and you can move any file back by hand. Add it to `pinned.txt` so a later run keeps it there.
+
+The script cannot see how a brochure looks. Run `python3 keep_best.py --sheets` (needs `pdftoppm` or poppler, and `pip3 install pillow`) to get a picture of the cover and two inside pages of each candidate in `brochures/_previews/`, then pin your favourite. The download script skips anything already in `brochures`, including every folder inside it.
 
 ## Limits
 
