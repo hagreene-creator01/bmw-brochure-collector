@@ -2,8 +2,13 @@
 """Keep one brochure for each BMW model and generation.
 
   python3 keep_best.py            preview only, nothing moves
-  python3 keep_best.py --move     keep the best of each group, sort the spares
-                                  into brochures/Extras/<model and generation>/
+  python3 keep_best.py --move     keep the best of each group in a folder for its model
+                                  (3 Series, M3, X5 ...), spares into
+                                  brochures/Extras/<model and generation>/
+  python3 keep_best.py --rename   with --move: also rename kept files to
+                                  "1985 BMW 3 Series E30 US.pdf", so every folder
+                                  lists oldest first
+  python3 keep_best.py --flat     keep everything in one folder, no model folders
   python3 keep_best.py --sheets   also make cover-and-inside-page pictures of each
                                   group's candidates in brochures/_previews/ so you
                                   can pick the best-looking one yourself
@@ -66,8 +71,8 @@ SPECIAL = [
     (r"new ?six.*coupe", "3.0 CS coupe"),
     (r"new ?six|bavaria", "New Six sedan"),
     (r"\bm6 ?(gt|gran)", "M6 Gran Coupe"),               # a different car to the M6 coupe
-    (r"\b2002 19\d\d|\bus 2002\b", "2002"),               # the 2002 gets its own brochure
-    (r"\b(1502|1602|1802)\b|\b2002 ?(tii|ti|turbo)\b|us 02 ", "02 Series"),
+    (r"\b2002 19\d\d|\bus 2002\b|\bbmw 2002\b(?! ?(tii|ti|turbo))", "2002"),   # its own brochure
+    (r"\b(1502|1602|1802)\b|\b2002 ?(tii|ti|turbo)\b|us 02 |\b02 series", "02 Series"),
     (r"1 ?series ?(coupe|convertible)", "1 Series E87"),    # 2012-13 coupes are still the E82/E88
     (r"alpina", None),
     (r"3 ?series ?gt", "3 Series GT"),
@@ -107,6 +112,32 @@ def group_of(name):
         return None
     codes = [code for start, code in GENERATIONS.get(model, []) if int(year.group()) >= start]
     return f"{model} {codes[-1]}" if codes else None
+
+
+def family(group):
+    """The model folder a group lives in: 'M3 E46' -> 'M3', '3 Series GT' -> '3 Series'."""
+    if group is None:
+        return "Range and other"
+    if group in ("02 Series", "2002"):
+        return "2002 and 02"
+    if group in ("New Six sedan", "3.0 CS coupe"):
+        return "New Six"
+    if group in ("i3 I01", "i8 I12"):
+        return "i Cars"
+    if group.startswith("M6 Gran"):
+        return "M6"
+    for suffix in (" Gran Coupe", " GT"):
+        if group.endswith(suffix):
+            return group[:-len(suffix)]
+    return re.sub(r" [EFGI]\d{2}$", "", group)
+
+
+def region_of(name):
+    """US, UK, INT ... if the file name says so."""
+    found = re.search(r"(?<![A-Za-z])(USA|US|UK|AUS|CAN|Canada|INT)(?![A-Za-z])", name, re.I)
+    if not found:
+        return ""
+    return {"usa": "US", "canada": "Canada"}.get(found.group(1).lower(), found.group(1).upper())
 
 
 def folder_name(group):
@@ -194,6 +225,8 @@ def main():
     parser = argparse.ArgumentParser(description="Keep one brochure per model generation.")
     parser.add_argument("--folder", type=Path, default=Path(__file__).resolve().parent / "brochures")
     parser.add_argument("--move", action="store_true", help="actually move the files")
+    parser.add_argument("--rename", action="store_true", help='rename kept files like "1985 BMW 3 Series E30 US.pdf"')
+    parser.add_argument("--flat", action="store_true", help="keep files in one folder, not model folders")
     parser.add_argument("--sheets", action="store_true", help="make preview pictures of each group")
     args = parser.parse_args()
     main_dir, extras = args.folder, args.folder / "Extras"
@@ -210,7 +243,9 @@ def main():
             print("Note: no PDF reader found, so files are judged by size alone and languages are not\n"
                   "checked. For better results: pip3 install pypdf\n")
 
-    files = sorted(main_dir.glob("*.pdf")) + sorted(extras.rglob("*.pdf"))
+    files = [p for p in sorted(main_dir.rglob("*.pdf"))
+             if p.relative_to(main_dir).parts[0] not in ("Extras", "_previews")]
+    files += sorted(extras.rglob("*.pdf"))
     print(f"Reading {len(files)} files ...", flush=True)
     info = {path: look_at(path) for path in files}
 
@@ -251,6 +286,7 @@ def main():
                         twin_spares[path] = extras / folder_name(g)
 
     keep = {}                                        # file -> where it belongs
+    names = {}                                       # file -> its group, for --rename
     set_aside = duplicates = 0
     for group, members in sorted(groups.items(), key=lambda item: str(item[0])):
         if group is None:                            # not one car: leave alone
@@ -263,7 +299,7 @@ def main():
         english = [p for p in members if not info[p]["foreign"]] or members
         set_aside += len(members) - len(english)
         unique = {}
-        for path in sorted(english, key=lambda p: (p.parent != main_dir, p.name)):
+        for path in sorted(english, key=lambda p: (extras in p.parents, p.name)):
             unique.setdefault(fingerprint(path), path)
         duplicates += len(english) - len(unique)
         candidates = list(unique.values())
@@ -282,7 +318,9 @@ def main():
         best = max(pins or pool, key=score)
         print(f"{group}: keep {best.name} ({info[best]['pages']} pages, of {len(members)})")
         for path in members:
-            keep[path] = main_dir if path == best or path.name in pinned else extras / folder_name(group)
+            home = main_dir if args.flat else main_dir / family(group)
+            keep[path] = home if path == best or path.name in pinned else extras / folder_name(group)
+            names[path] = group
 
         if args.sheets:
             previews = main_dir / "_previews"
@@ -296,12 +334,32 @@ def main():
                     args.sheets = False
 
     keep.update(twin_spares)
-    moves = [(path, where / path.name) for path, where in keep.items() if path.parent != where]
+    def new_name(path, where):
+        group = names.get(path)
+        year = re.search(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)", path.stem)
+        if not (args.rename and group and year and where.parts[:len(main_dir.parts)] == main_dir.parts
+                and extras not in (where, *where.parents)):
+            return path.name
+        region = region_of(re.sub(r"[_-]+", " ", path.stem))
+        return " ".join(filter(None, [year.group(), "BMW", group, region])) + ".pdf"
+
+    moves = []
+    renamed = {}
+    for path, where in keep.items():
+        target = where / new_name(path, where)
+        if target != path:
+            moves.append((path, target))
+            renamed[path.name] = target.name
     if args.move:
         for source, target in moves:
             target.parent.mkdir(parents=True, exist_ok=True)
             if not target.exists():
                 shutil.move(str(source), str(target))
+        if args.rename and pinned_file.exists():
+            text = pinned_file.read_text()
+            for old, new in renamed.items():
+                text = text.replace(old, new)
+            pinned_file.write_text(text)
 
     if moves:
         print("\nMoves:" if args.move else "\nWould move:")
