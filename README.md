@@ -40,7 +40,8 @@ Not yet tested on Windows or Linux.
 python3 get_brochures.py --list    # see what it would download
 python3 get_brochures.py           # download into ./brochures
 python3 keep_best.py               # preview the sort
-python3 keep_best.py --move        # keep one per car, sort the spares into brochures/Extras
+python3 keep_best.py --move        # keep one per car in a folder per model, spares into brochures/Extras
+python3 keep_best.py --move --rename   # same, and rename kept files like 1985 BMW 3 Series E30 US.pdf
 python3 keep_best.py --sheets      # optional: pictures of each group's candidates to judge by eye
 ```
 
@@ -100,6 +101,8 @@ For a single file, add it to `DIRECT`:
 4. A file named in `brochures/pinned.txt` (one file name per line) always stays.
 
 Saloons, coupés, convertibles and wagons of one generation compete together. Every M car has its own group, and so do the i cars, the 2002, the M6 Gran Coupé, the 4 Series Gran Coupé, the 3 Series GT and the 5 Series GT. Whole-range and accessory brochures are left alone.
+
+The kept brochures go into one folder per model (`3 Series`, `M3`, `X5`, `Range and other` and so on, every generation together). Use `--flat` to keep them all in one folder instead. With `--rename` they are named `1985 BMW 3 Series E30 US.pdf` (year, model, generation, region), so each folder lists oldest first.
 
 The spares are sorted into `brochures/Extras/<model and generation>/`, for example `Extras/3 Series E30/`. Nothing is deleted, and you can move any file back by hand. Add it to `pinned.txt` so a later run keeps it there.
 
