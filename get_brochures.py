@@ -4,9 +4,13 @@
   python3 get_brochures.py --list    show what would be downloaded
   python3 get_brochures.py           download into ./brochures
 
+Files already in brochures, or in any folder inside it (Extras and its sub-folders
+included), are not downloaded again. Run keep_best.py afterwards to sort them.
+
 Edit the settings below to add models or websites (see README.md).
 """
 import argparse
+import glob
 import json
 import re
 import shutil
@@ -19,9 +23,10 @@ from urllib.parse import quote, unquote, urlencode, urljoin, urlsplit
 # ---------------------------------------------------------------- settings
 
 # Extra model names to search archive.org for, on top of "BMW brochure".
-MODELS = ["e9", "e21", "e23", "e24", "e28", "e30", "e31", "e32", "e34", "e36", "e38", "e39",
-          "e46", "e60", "e65", "e90", "f10", "f30", "f80", "g20", "g80", "z1", "z3", "z8",
-          "m1", "m3", "m5", "i3", "i8", "1 series", "7 series", "8 series"]
+MODELS = ["e3", "e9", "e12", "e21", "e23", "e24", "e28", "e30", "e31", "e32", "e34", "e36", "e38",
+          "e39", "e46", "e60", "e65", "e90", "f10", "f30", "f80", "g20", "g80", "z1", "z3", "z4",
+          "z8", "m1", "m2", "m3", "m4", "m5", "m6", "x1", "x3", "x4", "x5", "x6", "i3", "i8",
+          "1 series", "7 series", "8 series", "2002", "1602", "isetta", "new six"]
 
 # Web pages that link to PDFs.
 #   start    first page to read
@@ -102,7 +107,7 @@ def archive_items():
 
     for item in {d["identifier"]: d for d in docs}.values():
         text = f"{item['identifier']} {item.get('title', '')}"
-        if SKIP.search(text) or "bmw-3-serie_" in text:    # that series is Dutch/German
+        if SKIP.search(text) or re.search(r"bmw-\d-serie_", text):   # Dutch/German uploads
             continue
         lang = item.get("language")
         if lang:
@@ -133,6 +138,10 @@ def download(url, dest):
         with open(part, "rb") as f:
             if f.read(5) != b"%PDF-":
                 raise ValueError("not a PDF")
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 2048))
+            if b"%%EOF" not in f.read():
+                raise ValueError("incomplete download")
         part.rename(dest)
     finally:
         part.unlink(missing_ok=True)
@@ -146,12 +155,16 @@ def main():
     args.folder.mkdir(parents=True, exist_ok=True)
     failed = []
 
+    def have(name):
+        """Already downloaded? Looks in brochures and every folder inside it, Extras included."""
+        return any(args.folder.rglob(glob.escape(name)))
+
     def handle(label, files):
         print(f"\n== {label}", flush=True)
         try:
             for name, url in files:
                 dest = args.folder / name
-                if dest.exists() or (args.folder / "Extras" / name).exists():
+                if have(name):
                     continue
                 print(name, flush=True)
                 if args.list:
