@@ -5,7 +5,8 @@
   python3 get_brochures.py           download into ./brochures
 
 Files already in brochures, or in any folder inside it (Extras and its sub-folders
-included), are not downloaded again. Run keep_best.py afterwards to sort them.
+included), are not downloaded again, even if keep_best.py --rename has renamed them:
+every download is noted in brochures/downloaded.txt. Run keep_best.py afterwards.
 
 Edit the settings below to add models or websites (see README.md).
 """
@@ -155,9 +156,20 @@ def main():
     args.folder.mkdir(parents=True, exist_ok=True)
     failed = []
 
+    notes = args.folder / "downloaded.txt"
+    # Names of files fetched before, so a renamed file is not downloaded again. A
+    # rename_log.txt written by hand or by older tools ("new <-  old" per line) counts too.
+    earlier = set(notes.read_text(errors="replace").splitlines()) if notes.exists() else set()
+    old_log = args.folder / "rename_log.txt"
+    if old_log.exists():
+        for line in old_log.read_text(errors="replace").splitlines():
+            if "<-" in line:
+                earlier.add(line.split("<-", 1)[1].strip())
+
     def have(name):
-        """Already downloaded? Looks in brochures and every folder inside it, Extras included."""
-        return any(args.folder.rglob(glob.escape(name)))
+        """Already downloaded? Looks in brochures and every folder inside it (Extras too),
+        and in the list of earlier downloads."""
+        return name in earlier or any(args.folder.rglob(glob.escape(name)))
 
     def handle(label, files):
         print(f"\n== {label}", flush=True)
@@ -173,6 +185,8 @@ def main():
                     raise SystemExit(f"Stopping: less than {MIN_FREE_GB} GB free.")
                 try:
                     download(url, dest)
+                    with open(notes, "a") as f:
+                        f.write(name + "\n")
                 except Exception as error:
                     failed.append(f"{name}: {error}")
                 time.sleep(PAUSE_SECONDS)
